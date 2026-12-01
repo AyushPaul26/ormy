@@ -5,6 +5,10 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    ignore:
+      # x/text v0.42+ needs Go 1.26. ormy supports Go 1.25 until v1.0 moves to 1.27.
+      - dependency-name: golang.org/x/text
+        versions: [">= 0.42.0"]
   - package-ecosystem: github-actions
     directory: /
     schedule:
@@ -13,3 +17,6 @@ updates:
     directory: /tests
     schedule:
       interval: weekly
+    ignore:
+      - dependency-name: golang.org/x/text
+        versions: [">= 0.42.0"]
