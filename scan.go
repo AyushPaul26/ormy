@@ -136,6 +136,23 @@ func prepareValues(values []interface{}, db *DB, columnTypes []*sql.ColumnType, 
 	}
 }
 
+// mapHasAnyValue reports whether an input map already holds a non-zero value for one of the
+// returned columns, keyed by column name or by field name.
+func mapHasAnyValue(db *DB, mapValue map[string]interface{}, columns []string) bool {
+	for _, column := range columns {
+		value, ok := mapValue[column]
+		if !ok && db.Statement.Schema != nil {
+			if field := db.Statement.Schema.LookUpField(column); field != nil {
+				value, ok = mapValue[field.Name]
+			}
+		}
+		if ok && value != nil && !reflect.ValueOf(value).IsZero() {
+			return true
+		}
+	}
+	return false
+}
+
 func scanIntoMap(mapValue map[string]interface{}, values []interface{}, columns []string) {
 	for idx, column := range columns {
 		if reflectValue := reflect.Indirect(reflect.Indirect(reflect.ValueOf(values[idx]))); reflectValue.IsValid() {
@@ -265,9 +282,10 @@ func Scan(rows Rows, db *DB, mode ScanMode) {
 		}
 	case *[]map[string]interface{}:
 		columnTypes, _ := rows.ColumnTypes()
-		if !update && !onConflictDonothing {
+		if !update {
 			*dest = (*dest)[:0] // a new result replaces the slice, as for struct slices
 		}
+		next := 0 // with ScanUpdate, the input map the next returned row belongs to
 		for initialized || rows.Next() {
 			prepareValues(values, db, columnTypes, columns)
 
@@ -275,22 +293,26 @@ func Scan(rows Rows, db *DB, mode ScanMode) {
 			db.RowsAffected++
 			db.AddError(scanRow(rows, values...))
 
-			if onConflictDonothing {
-				// RETURNING leaves out the rows that hit a conflict, so a returned row can't be
-				// matched to its input map. Count it and leave the maps as they are.
-				continue
-			}
-
-			// ScanUpdate (RETURNING after an insert) fills in the map the row came from
+			// ScanUpdate (RETURNING after an insert) fills in the map the row came from. With ON
+			// CONFLICT DO NOTHING the database leaves out conflicting rows, so skip maps that
+			// already hold a returned column, as the struct branch does with its fields.
 			var mapValue map[string]interface{}
-			if update && int(db.RowsAffected) <= len(*dest) {
-				if mapValue = (*dest)[db.RowsAffected-1]; mapValue == nil {
-					mapValue = map[string]interface{}{}
-					(*dest)[db.RowsAffected-1] = mapValue
-				}
-			} else {
+			for update && onConflictDonothing && next < len(*dest) && mapHasAnyValue(db, (*dest)[next], columns) {
+				next++
+			}
+			switch {
+			case !update:
 				mapValue = map[string]interface{}{}
 				*dest = append(*dest, mapValue)
+			case next < len(*dest):
+				if mapValue = (*dest)[next]; mapValue == nil {
+					mapValue = map[string]interface{}{}
+					(*dest)[next] = mapValue
+				}
+				next++
+			default:
+				// no input map is left for this row; appending would write past a batch's sub-slice
+				continue
 			}
 			scanIntoMap(mapValue, values, columns)
 		}
