@@ -3,13 +3,113 @@ package ormy
 import (
 	"database/sql"
 	"database/sql/driver"
+	"errors"
 	"reflect"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/ormy-go/ormy/schema"
 	"github.com/ormy-go/ormy/utils"
 )
+
+var errScanPanicked = errors.New("ormy: Scan method panicked")
+
+var scannerType = reflect.TypeOf((*sql.Scanner)(nil)).Elem()
+
+// scanGuard runs a destination's own Scan method. database/sql keeps the rows locked while
+// Rows.Scan calls it, so a panic there leaves them locked, and the rows.Close that runs while the
+// panic unwinds blocks forever. scanGuard turns the panic into an error so Rows.Scan returns and
+// unlocks, and scanRow raises it again afterwards.
+type scanGuard struct {
+	index    int           // position in the caller's dest slice
+	dest     interface{}   // the caller's destination, put back after the scan
+	scanner  sql.Scanner   // set when dest is a Scanner
+	ptr      reflect.Value // set when dest is a **T whose *T is a Scanner: the *T to fill
+	panicked bool
+	value    interface{}
+}
+
+func (g *scanGuard) Scan(src interface{}) (err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			g.panicked, g.value, err = true, r, errScanPanicked
+		}
+	}()
+	if g.scanner != nil {
+		return g.scanner.Scan(src)
+	}
+	// what database/sql does for a **T: nil for NULL, otherwise a new T scanned in place
+	if src == nil {
+		g.ptr.SetZero()
+		return nil
+	}
+	g.ptr.Set(reflect.New(g.ptr.Type().Elem()))
+	return g.ptr.Interface().(sql.Scanner).Scan(src)
+}
+
+const (
+	guardNone uint8 = iota
+	guardScanner
+	guardPointer
+)
+
+// guardKinds caches guardKind per destination type; scans run per row, so this stays off reflect.
+var guardKinds sync.Map
+
+// guardKind reports whether database/sql would call a Scan method on a destination of type t:
+// t itself is a Scanner, or t is a **T whose *T is one (struct fields are scanned that way).
+func guardKind(t reflect.Type) uint8 {
+	if kind, ok := guardKinds.Load(t); ok {
+		return kind.(uint8)
+	}
+	kind := guardNone
+	if t.Implements(scannerType) {
+		kind = guardScanner
+	} else if t.Kind() == reflect.Ptr && t.Elem().Kind() == reflect.Ptr && t.Elem().Implements(scannerType) {
+		kind = guardPointer
+	}
+	guardKinds.Store(t, kind)
+	return kind
+}
+
+// scanRow calls rows.Scan, re-raising a panic from a destination's Scan method only after
+// Rows.Scan has released its lock, so the rows can still be closed.
+func scanRow(rows Rows, dest ...interface{}) error {
+	var buf [8]*scanGuard
+	guards := buf[:0]
+	for i, d := range dest {
+		if d == nil {
+			continue
+		}
+		var guard *scanGuard
+		switch guardKind(reflect.TypeOf(d)) {
+		case guardScanner:
+			guard = &scanGuard{scanner: d.(sql.Scanner)}
+		case guardPointer:
+			v := reflect.ValueOf(d)
+			if v.IsNil() {
+				continue // database/sql reports the nil pointer itself
+			}
+			guard = &scanGuard{ptr: v.Elem()}
+		default:
+			continue
+		}
+		guard.index, guard.dest = i, d
+		dest[i] = guard
+		guards = append(guards, guard)
+	}
+	err := rows.Scan(dest...)
+	for _, guard := range guards {
+		dest[guard.index] = guard.dest // callers read their values after the scan
+	}
+	for _, guard := range guards {
+		if guard.panicked {
+			panic(guard.value)
+		}
+	}
+	return err
+}
 
 // prepareValues prepare values slice
 func prepareValues(values []interface{}, db *DB, columnTypes []*sql.ColumnType, columns []string) {
@@ -65,7 +165,7 @@ func (db *DB) scanIntoStruct(rows Rows, reflectValue reflect.Value, values []int
 	}
 
 	db.RowsAffected++
-	db.AddError(rows.Scan(values...))
+	db.AddError(scanRow(rows, values...))
 	joinedNestedSchemaMap := make(map[string]interface{})
 	for idx, field := range fields {
 		if field == nil {
@@ -150,7 +250,7 @@ func Scan(rows Rows, db *DB, mode ScanMode) {
 			prepareValues(values, db, columnTypes, columns)
 
 			db.RowsAffected++
-			db.AddError(rows.Scan(values...))
+			db.AddError(scanRow(rows, values...))
 
 			mapValue, ok := dest.(map[string]interface{})
 			if !ok {
@@ -170,7 +270,7 @@ func Scan(rows Rows, db *DB, mode ScanMode) {
 
 			initialized = false
 			db.RowsAffected++
-			db.AddError(rows.Scan(values...))
+			db.AddError(scanRow(rows, values...))
 
 			mapValue := map[string]interface{}{}
 			scanIntoMap(mapValue, values, columns)
@@ -185,7 +285,7 @@ func Scan(rows Rows, db *DB, mode ScanMode) {
 		for initialized || rows.Next() {
 			initialized = false
 			db.RowsAffected++
-			db.AddError(rows.Scan(dest))
+			db.AddError(scanRow(rows, dest))
 		}
 	default:
 		var (
@@ -355,7 +455,7 @@ func Scan(rows Rows, db *DB, mode ScanMode) {
 				db.scanIntoStruct(rows, reflectValue, values, fields, joinFields)
 			}
 		default:
-			db.AddError(rows.Scan(dest))
+			db.AddError(scanRow(rows, dest))
 		}
 	}
 
