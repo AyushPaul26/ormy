@@ -265,6 +265,9 @@ func Scan(rows Rows, db *DB, mode ScanMode) {
 		}
 	case *[]map[string]interface{}:
 		columnTypes, _ := rows.ColumnTypes()
+		if !update && !onConflictDonothing {
+			*dest = (*dest)[:0] // a new result replaces the slice, as for struct slices
+		}
 		for initialized || rows.Next() {
 			prepareValues(values, db, columnTypes, columns)
 
@@ -272,9 +275,24 @@ func Scan(rows Rows, db *DB, mode ScanMode) {
 			db.RowsAffected++
 			db.AddError(scanRow(rows, values...))
 
-			mapValue := map[string]interface{}{}
+			if onConflictDonothing {
+				// RETURNING leaves out the rows that hit a conflict, so a returned row can't be
+				// matched to its input map. Count it and leave the maps as they are.
+				continue
+			}
+
+			// ScanUpdate (RETURNING after an insert) fills in the map the row came from
+			var mapValue map[string]interface{}
+			if update && int(db.RowsAffected) <= len(*dest) {
+				if mapValue = (*dest)[db.RowsAffected-1]; mapValue == nil {
+					mapValue = map[string]interface{}{}
+					(*dest)[db.RowsAffected-1] = mapValue
+				}
+			} else {
+				mapValue = map[string]interface{}{}
+				*dest = append(*dest, mapValue)
+			}
 			scanIntoMap(mapValue, values, columns)
-			*dest = append(*dest, mapValue)
 		}
 	case *int, *int8, *int16, *int32, *int64,
 		*uint, *uint8, *uint16, *uint32, *uint64, *uintptr,
