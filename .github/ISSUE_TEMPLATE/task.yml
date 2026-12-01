@@ -1,0 +1,26 @@
+name: Task
+description: Maintenance or project work (CI, refactors, releases, docs).
+body:
+  - type: textarea
+    id: goal
+    attributes:
+      label: Goal
+      description: What should be true when this is done, and why it matters.
+    validations:
+      required: true
+  - type: textarea
+    id: scope
+    attributes:
+      label: Scope
+      description: Repos, packages or files involved. Note anything that is deliberately out of scope.
+    validations:
+      required: true
+  - type: textarea
+    id: done
+    attributes:
+      label: Done when
+      description: A short checklist that a reviewer can verify.
+      value: |
+        - [ ]
+    validations:
+      required: true

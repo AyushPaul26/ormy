@@ -1,0 +1,155 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+  pull-requests: read # golangci-lint only-new-issues reads the PR diff
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # Drivers are cloned next to this repo (tests/go.mod replaces them with ../../<driver>).
+  # A driver branch with the same name as this PR's branch wins, so cross-repo changes test together.
+  DRIVER_BRANCH: ${{ github.head_ref || github.ref_name }}
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version: stable
+      - uses: golangci/golangci-lint-action@v7
+        with:
+          version: v2.15.0
+          only-new-issues: true
+
+  unit:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        go: [stable, oldstable]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version: ${{ matrix.go }}
+      - run: go test -race -count=1 ./...
+
+  sqlite:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: ./.github/clone-drivers.sh
+        env:
+          ORMY_CI_TOKEN: ${{ secrets.ORMY_CI_TOKEN }} # only needed while the repos are private
+      - uses: actions/setup-go@v7
+        with:
+          go-version: stable
+          cache-dependency-path: tests/go.sum
+      - run: go test -race -count=1 ./...
+        working-directory: tests
+        env:
+          GORM_DIALECT: sqlite
+
+  mysql:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        image: ['mysql:8', 'mysql:9']
+    services:
+      mysql:
+        image: ${{ matrix.image }}
+        env:
+          MYSQL_DATABASE: gorm
+          MYSQL_USER: gorm
+          MYSQL_PASSWORD: gorm
+          MYSQL_RANDOM_ROOT_PASSWORD: "yes"
+        ports: ['9910:3306']
+        options: >-
+          --health-cmd "mysqladmin ping -ugorm -pgorm"
+          --health-interval 10s --health-start-period 10s --health-timeout 5s --health-retries 10
+    steps:
+      - uses: actions/checkout@v7
+      - run: ./.github/clone-drivers.sh
+        env:
+          ORMY_CI_TOKEN: ${{ secrets.ORMY_CI_TOKEN }} # only needed while the repos are private
+      - uses: actions/setup-go@v7
+        with:
+          go-version: stable
+          cache-dependency-path: tests/go.sum
+      - run: go test -race -count=1 ./...
+        working-directory: tests
+        env:
+          GORM_DIALECT: mysql
+          GORM_DSN: gorm:gorm@tcp(localhost:9910)/gorm?charset=utf8&parseTime=True
+
+  postgres:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        image: ['postgres:14', 'postgres:latest']
+    services:
+      postgres:
+        image: ${{ matrix.image }}
+        env:
+          POSTGRES_USER: gorm
+          POSTGRES_PASSWORD: gorm
+          POSTGRES_DB: gorm
+          TZ: Asia/Shanghai
+        ports: ['9920:5432']
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s --health-timeout 5s --health-retries 5
+    steps:
+      - uses: actions/checkout@v7
+      - run: ./.github/clone-drivers.sh
+        env:
+          ORMY_CI_TOKEN: ${{ secrets.ORMY_CI_TOKEN }} # only needed while the repos are private
+      - uses: actions/setup-go@v7
+        with:
+          go-version: stable
+          cache-dependency-path: tests/go.sum
+      - run: go test -race -count=1 ./...
+        working-directory: tests
+        env:
+          GORM_DIALECT: postgres
+          GORM_DSN: user=gorm password=gorm dbname=gorm host=localhost port=9920 sslmode=disable TimeZone=Asia/Shanghai
+
+  sqlserver:
+    runs-on: ubuntu-latest
+    services:
+      mssql:
+        image: mcr.microsoft.com/mssql/server:2022-latest
+        env:
+          TZ: Asia/Shanghai
+          ACCEPT_EULA: Y
+          MSSQL_SA_PASSWORD: LoremIpsum86
+        ports: ['9930:1433']
+        options: >-
+          --health-cmd="/opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P ${MSSQL_SA_PASSWORD} -N -C -l 30 -Q \"SELECT 1\" || exit 1"
+          --health-start-period 10s --health-interval 10s --health-timeout 5s --health-retries 10
+    steps:
+      - uses: actions/checkout@v7
+      - run: ./.github/clone-drivers.sh
+        env:
+          ORMY_CI_TOKEN: ${{ secrets.ORMY_CI_TOKEN }} # only needed while the repos are private
+      - uses: actions/setup-go@v7
+        with:
+          go-version: stable
+          cache-dependency-path: tests/go.sum
+      - run: go test -race -count=1 ./...
+        working-directory: tests
+        env:
+          GORM_DIALECT: sqlserver
+          GORM_DSN: sqlserver://sa:LoremIpsum86@localhost:9930?database=master
