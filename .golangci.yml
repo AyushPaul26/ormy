@@ -12,6 +12,14 @@ linters:
     - unconvert
     - unparam
     - whitespace
+  settings:
+    errcheck:
+      exclude-functions:
+        # AddError records the error on the DB; returning it is only for chaining.
+        - (*github.com/ormy-go/ormy.DB).AddError
+    gosec:
+      excludes:
+        - G104 # unhandled errors: errcheck covers this, with the AddError exception above
 
 formatters:
   enable:

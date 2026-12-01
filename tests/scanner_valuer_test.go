@@ -391,3 +391,58 @@ func TestGORMValuer(t *testing.T) {
 		t.Errorf("generated vars is not equal, got %v", stmt.Vars)
 	}
 }
+
+// panickingBytes panics in Scan, like the Scanner in go-gorm/gorm#7698.
+type panickingBytes []byte
+
+func (b *panickingBytes) Scan(value interface{}) error {
+	panic("panic in Scan")
+}
+
+type ScanPanicRecord struct {
+	ID      uint
+	Payload panickingBytes
+}
+
+func TestScannerPanicReleasesRows(t *testing.T) {
+	DB.Migrator().DropTable(&ScanPanicRecord{})
+	if err := DB.AutoMigrate(&ScanPanicRecord{}); err != nil {
+		t.Fatalf("failed to migrate, got error %v", err)
+	}
+	if err := DB.Exec("INSERT INTO scan_panic_records (payload) VALUES (?)", []byte("x")).Error; err != nil {
+		t.Fatalf("failed to insert, got error %v", err)
+	}
+
+	scans := []struct {
+		name string
+		run  func()
+	}{
+		{"struct", func() { var r ScanPanicRecord; DB.First(&r) }},
+		{"column", func() { var payloads []panickingBytes; DB.Model(&ScanPanicRecord{}).Pluck("payload", &payloads) }},
+	}
+	for _, scan := range scans {
+		t.Run(scan.name, func(t *testing.T) {
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				func() {
+					defer func() {
+						if r := recover(); r != "panic in Scan" {
+							t.Errorf("expected the Scan panic to reach the caller, got %v", r)
+						}
+					}()
+					scan.run()
+				}()
+				var count int64
+				if err := DB.Model(&ScanPanicRecord{}).Count(&count).Error; err != nil || count != 1 {
+					t.Errorf("query after the panic: count %d, error %v", count, err)
+				}
+			}()
+			select {
+			case <-done:
+			case <-time.After(10 * time.Second):
+				t.Fatal("rows were left locked: the query after the panic did not finish in 10s")
+			}
+		})
+	}
+}
