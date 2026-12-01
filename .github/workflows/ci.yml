@@ -36,7 +36,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        go: [stable, oldstable]
+        go: ['1.25', stable] # 1.25 is the minimum in go.mod; keep them in sync
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v7
