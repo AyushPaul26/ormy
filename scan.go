@@ -66,7 +66,7 @@ func guardKind(t reflect.Type) uint8 {
 	kind := guardNone
 	if t.Implements(scannerType) {
 		kind = guardScanner
-	} else if t.Kind() == reflect.Ptr && t.Elem().Kind() == reflect.Ptr && t.Elem().Implements(scannerType) {
+	} else if t.Kind() == reflect.Pointer && t.Elem().Kind() == reflect.Pointer && t.Elem().Implements(scannerType) {
 		kind = guardPointer
 	}
 	guardKinds.Store(t, kind)
@@ -96,7 +96,7 @@ func scanRow(rows Rows, dest ...interface{}) error {
 			continue
 		}
 		guard.index, guard.dest = i, d
-		dest[i] = guard
+		dest[i] = guard //nolint:gosec // G602 false positive: i comes from ranging over dest
 		guards = append(guards, guard)
 	}
 	err := rows.Scan(dest...)
