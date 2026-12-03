@@ -568,13 +568,12 @@ func (c chainG[T]) Delete(ctx context.Context) (rowsAffected int, err error) {
 }
 
 func (c chainG[T]) Update(ctx context.Context, name string, value any) (rowsAffected int, err error) {
-	var r T
-	res := c.g.apply(ctx).Model(r).Update(name, value)
+	res := c.g.apply(ctx).Model(new(T)).Update(name, value)
 	return int(res.RowsAffected), res.Error
 }
 
 func (c chainG[T]) Updates(ctx context.Context, t T) (rowsAffected int, err error) {
-	res := c.g.apply(ctx).Updates(t)
+	res := c.g.apply(ctx).Updates(&t) // addressable, so pointer receiver hooks run
 	return int(res.RowsAffected), res.Error
 }
 
@@ -712,8 +711,7 @@ func (s setCreateOrUpdateG[T]) Update(ctx context.Context) (rowsAffected int, er
 
 	// Execute assignment operations
 	if len(s.assigns) > 0 {
-		var r T
-		res := s.c.g.apply(ctx).Model(r).Clauses(clause.Set(s.assigns)).Updates(map[string]interface{}{})
+		res := s.c.g.apply(ctx).Model(new(T)).Clauses(clause.Set(s.assigns)).Updates(map[string]interface{}{})
 		return int(res.RowsAffected), res.Error
 	}
 

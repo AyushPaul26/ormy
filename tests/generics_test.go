@@ -796,6 +796,53 @@ func TestGenericsSetUpdate(t *testing.T) {
 	}
 }
 
+type setUpdateHookUser struct {
+	ID   uint
+	Name string
+}
+
+func (setUpdateHookUser) TableName() string { return "users" }
+
+type setUpdateHookCallsKey struct{}
+
+func (*setUpdateHookUser) BeforeUpdate(tx *ormy.DB) error {
+	if calls, ok := tx.Statement.Context.Value(setUpdateHookCallsKey{}).(*int); ok {
+		*calls++
+	}
+	return nil
+}
+
+func TestGenericsSetUpdateWithPointerHook(t *testing.T) {
+	var hookCalls int
+	ctx := context.WithValue(context.Background(), setUpdateHookCallsKey{}, &hookCalls)
+	user := User{Name: "GenericsSetUpdateWithPointerHook"}
+	if err := ormy.G[User](DB).Create(ctx, &user); err != nil {
+		t.Fatalf("create user: %v", err)
+	}
+
+	const newName = "GenericsSetUpdateWithPointerHookUpdated"
+	query := ormy.G[setUpdateHookUser](DB).Where("id = ?", user.ID)
+	rows, err := query.Set(clause.Assignment{Column: clause.Column{Name: "name"}, Value: newName}).Update(ctx)
+	checkHookedUpdate(t, "Set Update", rows, err, hookCalls, 1)
+	updated, err := query.First(ctx)
+	if err != nil || updated.Name != newName {
+		t.Fatalf("read updated user: name = %q, err = %v", updated.Name, err)
+	}
+
+	// Update and Updates go through the same callbacks and must run the hook too.
+	rows, err = query.Update(ctx, "name", newName+"Again")
+	checkHookedUpdate(t, "Update", rows, err, hookCalls, 2)
+	rows, err = query.Updates(ctx, setUpdateHookUser{Name: newName + "Twice"})
+	checkHookedUpdate(t, "Updates", rows, err, hookCalls, 3)
+}
+
+func checkHookedUpdate(t *testing.T, call string, rows int, err error, hookCalls, wantCalls int) {
+	t.Helper()
+	if err != nil || rows != 1 || hookCalls != wantCalls {
+		t.Fatalf("%s returned %d rows and %v with %d hook calls, want 1 row and %d hook calls", call, rows, err, hookCalls, wantCalls)
+	}
+}
+
 func TestGenericsGroupHaving(t *testing.T) {
 	ctx := context.Background()
 
